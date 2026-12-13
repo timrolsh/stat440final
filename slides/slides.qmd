@@ -338,7 +338,7 @@ ggplot() +
   theme(legend.position = "bottom", axis.text = element_blank(), panel.grid = element_blank())
 ```
 
-Share of Polymarket volume during each hub's 9:00 to 17:00. Dashboard: 2 tables, 2 plots, this map, 5 inputs, search. **Link: \<Connect Cloud URL\>**
+Share of Polymarket volume during each hub's 9:00 to 17:00. Dashboard: 2 tables, 2 plots, this map, 5 inputs, search. **Dashboard:** [link](https://01a26daf-cfd3-d2f1-4073-41439e228573.share.connect.posit.cloud) · **Slides:** [link](https://01a26db7-33e2-f620-50be-f88b42fcbc6a.share.connect.posit.cloud)
 
 ## Interesting data discoveries
 
