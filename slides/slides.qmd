@@ -1,0 +1,372 @@
+---
+title: "Crypto Pricing Analysis, November 2026"
+subtitle: "Binance spot vs. Polymarket 15-minute prediction markets"
+author: "Tim Rolshud"
+institute: "STAT 440"
+date: "12-12-2026"
+date-format: "MM-DD-YYYY"
+format:
+  revealjs:
+    slide-number: true
+    embed-resources: true
+    width: 1280
+    height: 720
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(tidyverse)
+library(maps)
+
+markets = read_csv("../app/data/markets.csv", show_col_types = FALSE)
+candles = read_csv("../app/data/candles_15m.csv", show_col_types = FALSE)
+
+coin_colors = c(BTC = "#E69F00", ETH = "#0072B2", SOL = "#CC79A7", XRP = "#000000", DOGE = "#009E73", BNB = "#D55E00")
+
+# numbers used in the text
+returns = candles |>
+  arrange(coin, start) |>
+  group_by(coin) |>
+  summarize(change_pct = round((close[n()] / open[1] - 1) * 100, 1)) |>
+  arrange(change_pct)
+pm_total_m = round(sum(markets$volume) / 1e6, 1)
+binance_total_b = round(sum(candles$quote_volume) / 1e9, 1)
+pm_per_binance_pct = round(sum(markets$volume) / sum(candles$quote_volume) * 100, 2)
+
+binance_hour = candles |>
+  mutate(hour = (start %% 86400) %/% 3600) |>
+  group_by(hour) |>
+  summarize(vol = sum(quote_volume)) |>
+  mutate(share = vol / sum(vol) * 100)
+pm_hour = markets |>
+  group_by(hour = hour_utc) |>
+  summarize(vol = sum(volume)) |>
+  mutate(share = vol / sum(vol) * 100)
+
+# each coin's share of its source's total volume
+coin_volume = inner_join(
+  markets |> group_by(coin) |> summarize(pm = sum(volume)),
+  candles |> group_by(coin) |> summarize(bn = sum(quote_volume)),
+  by = "coin"
+) |>
+  mutate(
+    pm_share = pm / sum(pm) * 100,
+    bn_share = bn / sum(bn) * 100,
+    pct = round(pm / bn * 100, 2)
+  )
+
+# binance's guess (price at or above the window open = Up) at each checkpoint
+checkpoints = markets |>
+  mutate(price_at_start = binance_open) |>
+  pivot_longer(c(price_at_start, price_10_before, price_5_before, price_1_before), names_to = "checkpoint", values_to = "price") |>
+  mutate(
+    checkpoint = case_when(
+      checkpoint == "price_at_start" ~ "At start",
+      checkpoint == "price_10_before" ~ "10 min before",
+      checkpoint == "price_5_before" ~ "5 min before",
+      TRUE ~ "1 min before"
+    ),
+    checkpoint = factor(checkpoint, levels = c("At start", "10 min before", "5 min before", "1 min before")),
+    correct = if_else(price >= binance_open, "Up", "Down") == pm_winner,
+    move_so_far = price / binance_open - 1,
+    final_move = binance_close / binance_open - 1
+  )
+correct_pct = checkpoints |>
+  group_by(checkpoint) |>
+  summarize(pct = round(mean(correct) * 100, 1))
+correlations = checkpoints |>
+  filter(checkpoint != "At start") |>
+  group_by(checkpoint) |>
+  summarize(r = round(cor(move_so_far, final_move), 2))
+```
+
+## Why it matters, and what we ask {.smaller}
+
+:::: {.columns}
+::: {.column width="50%"}
+**Why it matters**
+
+- Polymarket lists a new "Up or Down" market for BTC, ETH, SOL, XRP, DOGE and BNB every 15 minutes: 96 per coin per day
+- In November 2026, \$`r pm_total_m`M traded across `r format(nrow(markets), big.mark = ",")` of these markets
+- On Binance spot, roughly \$`r binance_total_b`B traded in the same six coins over the same month (from the data gathered)
+- In the same month, all six coins fell between `r abs(max(returns$change_pct))`% and `r abs(min(returns$change_pct))`% on Binance
+:::
+::: {.column width="50%"}
+**Questions**
+
+1. **Performance:** how did the six coins move in November 2026?
+2. **Size:** how big is Polymarket's 15-minute volume next to Binance spot, coin by coin?
+3. **Convergence:** how many minutes before the close does Binance spot already reveal the Polymarket winner?
+4. **Timing and geography:** when in the day does each market trade, and who is awake then?
+:::
+::::
+
+## Data sources
+
+- **Binance Vision** (`data.binance.vision`): monthly zip files of 1-minute spot candles, one per coin
+- **Polymarket Gamma API** (`gamma-api.polymarket.com/events`): one record per 15-minute Up or Down market
+- **Polymarket geoblock table** (`docs.polymarket.com`): which countries may trade
+- Despite Polymarket restricting trading in the US, API data analytics queries are allowed
+
+## Variables {.smaller}
+
+:::: {.columns}
+::: {.column width="50%"}
+**Binance (per minute)**
+
+| Variable | Meaning |
+|---|---|
+| open_time | Start, in microseconds |
+| open, high, low, close | Price in USDT |
+| quote_volume | Dollars traded (USDT) |
+:::
+::: {.column width="50%"}
+**Polymarket (per 15-min market)**
+
+| Variable | Meaning |
+|---|---|
+| slug | `btc-updown-15m-<unix start>` |
+| outcome_prices | Winner: Up or Down |
+| volume | Dollars traded (USDC) |
+:::
+::::
+
+## Data size and limitations {.smaller}
+
+:::: {.columns}
+::: {.column width="45%"}
+**Size**
+
+- `r format(6 * 43200, big.mark = ",")` Binance rows (6 coins × 43,200 minutes)
+- → `r format(nrow(candles), big.mark = ",")` 15-minute windows
+- `r format(nrow(markets), big.mark = ",")` Polymarket markets out of 17,280 possible (99.7%)
+:::
+::: {.column width="55%"}
+**Limitations**
+
+- One month only (November 2026)
+- Both volumes are in dollars, but a spot dollar buys coins while a Polymarket dollar buys Up/Down shares that pay \$1 or \$0
+- Minute-level Polymarket price history has already expired, so convergence is measured with spot prices
+:::
+::::
+
+## ETL: Extract
+
+```{r}
+#| echo: true
+#| eval: false
+# binance: read_csv() downloads and unzips the file in one step
+for (symbol in coins) {
+  url = paste0("https://data.binance.vision/data/spot/monthly/klines/",
+    symbol, "USDT/1m/", symbol, "USDT-1m-2026-11.zip")
+  coin_data = read_csv(url, col_names = binance_cols, show_col_types = FALSE)
+}
+
+# polymarket: build every slug ourselves, then ask for 50 at a time
+for (i in seq(1, length(all_slugs), by = 50)) {
+  batch = all_slugs[i:min(i + 49, length(all_slugs))]
+  url = paste0("https://gamma-api.polymarket.com/events?limit=50&",
+    paste0("slug=", batch, collapse = "&"))
+  events = GET(url) |> content(as = "text") |> fromJSON(flatten = TRUE)
+}
+```
+
+## ETL: Transform
+
+```{r}
+#| echo: true
+#| eval: false
+candles_15m = binance_1m |>
+  # microseconds -> 15-min window
+  mutate(start = (open_time %/% 1e6 %/% 900) * 900) |>
+  group_by(coin, start) |>
+  # the close of minute 5, 10 and 14 is 10, 5 and 1 minutes before the window closes
+  summarize(open = open[1], price_10_before = close[5], price_5_before = close[10],
+    price_1_before = close[14], close = close[n()], quote_volume = sum(quote_volume))
+
+markets = polymarket |>
+  # same number as above
+  mutate(start = as.numeric(str_extract(slug, "[0-9]+$"))) |>
+  inner_join(candles_15m, by = c("coin", "start"))
+```
+
+- The window start in the Polymarket slug is the join key
+- Gotcha: Binance timestamps are in microseconds, not milliseconds
+
+## ETL: Load
+
+- `etl.R` runs once and saves two files with `write_csv()`: `markets.csv` and `candles_15m.csv`
+- The files are committed to a GitHub repository next to `app.R`
+- Posit Connect Cloud publishes the Shiny app and these slides from that repository
+- The full download takes about 1.5 minutes, which makes for a bad user experience and exceeds Connect Cloud limits
+
+## Every coin fell in November
+
+```{r}
+#| fig-width: 12
+#| fig-height: 5.2
+candles |>
+  mutate(bucket = (start %/% 3600) * 3600) |>
+  group_by(coin, bucket) |>
+  summarize(open = open[1], close = close[n()], .groups = "drop") |>
+  group_by(coin) |>
+  mutate(index = close / open[1] * 100) |>
+  ungroup() |>
+  mutate(time = as.POSIXct(bucket, tz = "UTC")) |>
+  ggplot(aes(x = time, y = index, color = coin)) +
+  geom_line(linewidth = 0.7) +
+  scale_color_manual(values = coin_colors) +
+  labs(
+    x = NULL,
+    y = "Price index (Nov 1 = 100)",
+    color = "Coin",
+    subtitle = paste0("Hourly Binance closes. Best: ", returns$coin[6], " ", returns$change_pct[6], "%. Worst: ", returns$coin[1], " ", returns$change_pct[1], "%.")
+  ) +
+  theme_minimal(base_size = 16)
+```
+
+## Spot dwarfs prediction volume, and BTC dominates both
+
+```{r}
+#| fig-width: 12
+#| fig-height: 5.2
+coin_volume |>
+  select(coin, `Binance spot` = bn_share, `Polymarket 15-min` = pm_share) |>
+  pivot_longer(c(`Binance spot`, `Polymarket 15-min`), names_to = "source", values_to = "share") |>
+  mutate(coin = factor(coin, levels = coin_volume$coin[order(-coin_volume$bn_share)])) |>
+  ggplot(aes(x = coin, y = share, fill = source)) +
+  geom_col(position = "dodge") +
+  geom_text(aes(label = paste0(round(share), "%")), position = position_dodge(width = 0.9), vjust = -0.4, size = 5) +
+  scale_fill_manual(values = c("Binance spot" = "#E69F00", "Polymarket 15-min" = "#0072B2")) +
+  labs(
+    x = NULL,
+    y = "% of that source's total volume",
+    fill = NULL,
+    subtitle = paste0("Totals: Binance spot $", binance_total_b, "B vs. Polymarket $", pm_total_m, "M (", pm_per_binance_pct, "% of spot)")
+  ) +
+  theme_minimal(base_size = 16) +
+  theme(legend.position = "top")
+```
+
+## Spot reveals the winner as the window closes
+
+```{r}
+#| fig-width: 12
+#| fig-height: 5.2
+ggplot(correct_pct, aes(x = checkpoint, y = pct)) +
+  geom_col(fill = "#0072B2") +
+  geom_text(aes(label = paste0(pct, "%")), vjust = -0.4, size = 5) +
+  coord_cartesian(ylim = c(0, 105)) +
+  labs(
+    x = "When you look at Binance spot",
+    y = "% of markets guessed right",
+    subtitle = paste0("Guess Up if spot is at or above the window's open.\nCorrelation of the move so far with the full move: r = ", correlations$r[1], ", ", correlations$r[2], ", ", correlations$r[3])
+  ) +
+  theme_minimal(base_size = 16)
+```
+
+## When the market is awake
+
+```{r}
+#| fig-width: 12
+#| fig-height: 5.2
+bind_rows(binance_hour |> mutate(source = "Binance spot"), pm_hour |> mutate(source = "Polymarket 15-min")) |>
+  ggplot(aes(x = hour, y = share, fill = source)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~source, ncol = 1) +
+  scale_fill_manual(values = c("Binance spot" = "#E69F00", "Polymarket 15-min" = "#0072B2")) +
+  scale_x_continuous(breaks = seq(0, 23, by = 2)) +
+  labs(
+    x = "Hour of day (UTC)",
+    y = "% of daily volume",
+    subtitle = "Binance peaks at the US open (14:00 to 16:00 UTC); Polymarket is flatter and peaks at 00:00 UTC"
+  ) +
+  theme_minimal(base_size = 16)
+```
+
+## The dashboard: who is at work when the volume happens?
+
+```{r}
+#| fig-width: 12
+#| fig-height: 4.6
+status_levels = c("Blocked (OFAC sanctions)", "Close-only (website + API)", "Close-only (website only)", "Partly restricted", "Open")
+country_status = tibble(
+  region = c(
+    "Iran", "Syria", "Cuba", "North Korea",
+    "Argentina", "Australia", "Belarus", "Belgium", "Burundi", "Brazil", "Central African Republic", "Democratic Republic of the Congo", "Ethiopia",
+    "France", "Germany", "Iraq", "Italy", "Lebanon", "Libya", "Myanmar", "New Zealand", "Nicaragua", "Poland", "Russia", "Singapore", "Somalia",
+    "Slovakia", "Slovenia", "South Sudan", "Sudan", "Taiwan", "Thailand", "UK", "USA", "Venezuela", "Yemen", "Zimbabwe",
+    "Ireland", "Japan", "Malta", "Netherlands", "South Korea",
+    "Canada", "Ukraine"
+  ),
+  status = c(rep("Blocked (OFAC sanctions)", 4), rep("Close-only (website + API)", 33), rep("Close-only (website only)", 5), rep("Partly restricted", 2))
+)
+world = map_data("world") |>
+  filter(region != "Antarctica") |>
+  left_join(country_status, by = "region") |>
+  mutate(status = factor(if_else(is.na(status), "Open", status), levels = status_levels))
+
+hubs = tibble(
+  hub = c("New York", "Sao Paulo", "London", "Frankfurt", "Dubai", "Singapore", "Hong Kong", "Tokyo", "Seoul", "Sydney"),
+  lat = c(40.71, -23.55, 51.51, 50.11, 25.20, 1.35, 22.32, 35.68, 37.57, -33.87),
+  long = c(-74.01, -46.63, -0.13, 8.68, 55.27, 103.82, 114.17, 139.69, 126.98, 151.21),
+  utc_offset = c(-5, -3, 0, 1, 4, 8, 8, 9, 9, 11)
+)
+# share of polymarket volume during each hub's local 9:00 to 17:00
+shares = c()
+for (offset in hubs$utc_offset) {
+  local_hour = (pm_hour$hour + offset) %% 24
+  shares = c(shares, sum(pm_hour$share[local_hour >= 9 & local_hour < 17]))
+}
+hubs = hubs |> mutate(share = shares)
+
+ggplot() +
+  geom_polygon(data = world, aes(x = long, y = lat, group = group, fill = status), color = "white", linewidth = 0.1) +
+  geom_point(data = hubs, aes(x = long, y = lat, size = share), color = "#1F3A5F", alpha = 0.75) +
+  geom_text(data = hubs, aes(x = long, y = lat, label = paste0(hub, " ", round(share), "%")), vjust = -1.3, size = 3.6) +
+  scale_fill_manual(
+    values = c("Blocked (OFAC sanctions)" = "#8B0000", "Close-only (website + API)" = "#E07B7B", "Close-only (website only)" = "#F2C49B", "Partly restricted" = "#F5E6A8", "Open" = "#D9E8D2"),
+    drop = FALSE
+  ) +
+  scale_size_continuous(range = c(3, 10), guide = "none") +
+  coord_cartesian(xlim = c(-130, 170), ylim = c(-50, 70)) +
+  labs(x = NULL, y = NULL, fill = NULL) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "bottom", axis.text = element_blank(), panel.grid = element_blank())
+```
+
+Share of Polymarket volume during each hub's 9:00 to 17:00. Dashboard: 2 tables, 2 plots, this map, 5 inputs, search. **Link: \<Connect Cloud URL\>**
+
+## Interesting data discoveries
+
+- **Prediction volume is tiny next to spot:** Polymarket's 15-minute markets equal `r pm_per_binance_pct`% of Binance spot volume (`r coin_volume$pct[coin_volume$coin == "BTC"]`% for BTC, `r coin_volume$pct[coin_volume$coin == "SOL"]`% for SOL)
+- **BTC dominates even more on Polymarket:** `r round(coin_volume$pm_share[coin_volume$coin == "BTC"])`% of Polymarket volume vs. `r round(coin_volume$bn_share[coin_volume$coin == "BTC"])`% of spot volume
+- **The winner shows up late:** spot calls it `r correct_pct$pct[1]`% at the start (a coin flip), `r correct_pct$pct[2]`% 10 minutes before the close and `r correct_pct$pct[4]`% 1 minute before
+- **Different clocks:** Binance peaks at the US open; Polymarket peaks at 00:00 UTC (6 PM in Illinois)
+
+## Conclusions {.smaller}
+
+:::: {.columns}
+::: {.column width="33%"}
+**Implications**
+
+- At the start of a window these markets are a coin flip; most of the answer arrives in the last few minutes of spot trading
+- Prediction-market volume is a rounding error next to spot and concentrated in BTC
+:::
+::: {.column width="33%"}
+**Recommendations**
+
+- Judge a 15-minute market by where spot is near the end of the window, not at the start
+- Expect thin liquidity outside BTC and ETH
+:::
+::: {.column width="34%"}
+**Future work**
+
+- Pull Polymarket's 5-minute odds history (expires around Dec 31) to see if the betting odds converge as fast as spot
+- Add more months and the 5-minute markets
+- Compare more spot exchanges
+:::
+::::
